@@ -1,0 +1,17 @@
+# Example parameters for rmf_lift_manager. All can be changed at runtime
+# with `ros2 param set /rmf_lift_manager <name> <value>`.
+rmf_lift_manager:
+  ros__parameters:
+    # Who selects the lift when chosen_lifts from the zone manager is empty
+    # (lifts parsed from lanes) or has two or more lifts. external: the whole
+    # list is relayed and the lift group adapter selects. internal: the lift
+    # manager selects one lift and relays only that (not built yet; refused
+    # until it is).
+    selection_method: external
+    # Order of waiting lift select requests: fifo or priority.
+    ordering: priority
+    # Used when ordering is priority. Lower is served first; fleets not
+    # listed go last. Fleet = part of session_id before '/'.
+    fleet_priority:
+      deliveryRobot: 0
+      tinyRobot: 1

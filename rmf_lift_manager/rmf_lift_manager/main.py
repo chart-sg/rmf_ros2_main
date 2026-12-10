@@ -14,6 +14,9 @@
 
 """ROS node for the lift manager."""
 
+import sys
+
+from rcl_interfaces.msg import SetParametersResult
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy
@@ -21,21 +24,44 @@ from rclpy.qos import HistoryPolicy
 from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from rmf_lift_msgs.msg import LiftRequest
+from rmf_lift_msgs.msg import LiftSelectRequest
 from rmf_lift_msgs.msg import LiftState
 
+from . import settings
 from .lift_manager_core import LiftManagerCore
 
 # Same names as rmf_fleet_adapter/StandardNames.hpp
 FINAL_LIFT_REQUEST_TOPIC = 'lift_requests'
 ADAPTER_LIFT_REQUEST_TOPIC = 'adapter_lift_requests'
 LIFT_STATE_TOPIC = 'lift_states'
+# Lift selection (not in StandardNames.hpp); select requests come from the
+# zone manager
+ADAPTER_LIFT_SELECT_REQUEST_TOPIC = 'adapter_lift_select_requests'
+LIFT_SELECT_REQUEST_TOPIC = 'lift_select_requests'
+
+
+class SettingsError(Exception):
+    """The node's parameters are invalid at startup."""
 
 
 class LiftManagerNode(Node):
-    """Wire the lift manager core to its topics."""
+    """Wire the lift manager core to its topics and parameters."""
 
-    def __init__(self):
-        super().__init__('rmf_lift_manager')
+    def __init__(self, **kwargs):
+        super().__init__(
+            'rmf_lift_manager',
+            allow_undeclared_parameters=True,
+            automatically_declare_parameters_from_overrides=True,
+            **kwargs)
+
+        for name, default in settings.DEFAULTS.items():
+            if not self.has_parameter(name):
+                self.declare_parameter(name, default)
+
+        params = self._current_params()
+        errors = settings.validate(params)
+        if errors:
+            raise SettingsError('; '.join(errors))
 
         # Same QoS as lift_supervisor (SystemDefaultsQoS().keep_last(10)):
         # reliability and durability are left to the middleware. On
@@ -50,14 +76,31 @@ class LiftManagerNode(Node):
             depth=100,
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        relay_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
         self._lift_request_pub = self.create_publisher(
             LiftRequest, FINAL_LIFT_REQUEST_TOPIC, transient_qos)
+        self._lift_select_request_pub = self.create_publisher(
+            LiftSelectRequest, LIFT_SELECT_REQUEST_TOPIC, relay_qos)
 
+        logger = self.get_logger()
         self._core = LiftManagerCore(
             publish=self._lift_request_pub.publish,
+            publish_select=self._lift_select_request_pub.publish,
             now=lambda: self.get_clock().now().to_msg(),
-            log_info=self.get_logger().info)
+            log_info=logger.info,
+            log_warn=logger.warning)
+        self._core.set_settings(**settings.parse(params))
+
+        # Parameter callbacks run in the same single-threaded executor and
+        # default callback group as the subscriptions, so the core needs no
+        # lock.
+        self.add_on_set_parameters_callback(self._on_set_parameters)
+        self.add_post_set_parameters_callback(self._post_set_parameters)
 
         self._adapter_lift_request_sub = self.create_subscription(
             LiftRequest, ADAPTER_LIFT_REQUEST_TOPIC,
@@ -65,12 +108,41 @@ class LiftManagerNode(Node):
         self._lift_state_sub = self.create_subscription(
             LiftState, LIFT_STATE_TOPIC,
             self._core.on_lift_state, default_qos)
+        self._adapter_lift_select_request_sub = self.create_subscription(
+            LiftSelectRequest, ADAPTER_LIFT_SELECT_REQUEST_TOPIC,
+            self._core.on_select_request, transient_qos)
+
+    def _current_params(self):
+        """Return all of the node's parameters as name -> value."""
+        names = self.list_parameters([], 0).names
+        return {name: self.get_parameter(name).value for name in names}
+
+    def _on_set_parameters(self, params):
+        """Refuse a parameter change that fails validation."""
+        errors = settings.validate({p.name: p.value for p in params})
+        if errors:
+            return SetParametersResult(
+                successful=False, reason='; '.join(errors))
+        return SetParametersResult(successful=True)
+
+    def _post_set_parameters(self, params):
+        """Apply the parameters to the core after a change is accepted."""
+        parsed = settings.parse(self._current_params())
+        self._core.set_settings(**parsed)
+        self.get_logger().info(f'Settings: {parsed}')
 
 
 def main(args=None):
     """Run the lift manager node."""
     rclpy.init(args=args)
-    node = LiftManagerNode()
+    try:
+        node = LiftManagerNode()
+    except SettingsError as e:
+        rclpy.logging.get_logger('rmf_lift_manager').fatal(
+            f'Invalid parameters: {e}')
+        rclpy.try_shutdown()
+        sys.exit(1)
+
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

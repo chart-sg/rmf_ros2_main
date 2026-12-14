@@ -25,6 +25,7 @@ from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from rmf_lift_msgs.msg import LiftRequest
 from rmf_lift_msgs.msg import LiftSelectRequest
+from rmf_lift_msgs.msg import LiftSelectResponse
 from rmf_lift_msgs.msg import LiftState
 
 from . import settings
@@ -38,6 +39,7 @@ LIFT_STATE_TOPIC = 'lift_states'
 # zone manager
 ADAPTER_LIFT_SELECT_REQUEST_TOPIC = 'adapter_lift_select_requests'
 LIFT_SELECT_REQUEST_TOPIC = 'lift_select_requests'
+LIFT_SELECT_RESPONSE_TOPIC = 'lift_select_responses'
 
 
 class SettingsError(Exception):
@@ -86,11 +88,15 @@ class LiftManagerNode(Node):
             LiftRequest, FINAL_LIFT_REQUEST_TOPIC, transient_qos)
         self._lift_select_request_pub = self.create_publisher(
             LiftSelectRequest, LIFT_SELECT_REQUEST_TOPIC, relay_qos)
+        # Latest full list only: late joiners get the current response.
+        self._lift_select_response_pub = self.create_publisher(
+            LiftSelectResponse, LIFT_SELECT_RESPONSE_TOPIC, relay_qos)
 
         logger = self.get_logger()
         self._core = LiftManagerCore(
             publish=self._lift_request_pub.publish,
             publish_select=self._lift_select_request_pub.publish,
+            publish_response=self._lift_select_response_pub.publish,
             now=lambda: self.get_clock().now().to_msg(),
             log_info=logger.info,
             log_warn=logger.warning)

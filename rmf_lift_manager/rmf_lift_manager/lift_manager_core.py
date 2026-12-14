@@ -19,6 +19,8 @@ import copy
 
 from rmf_lift_msgs.msg import LiftRequest
 from rmf_lift_msgs.msg import LiftSelectRequest
+from rmf_lift_msgs.msg import LiftSelectResponse
+from rmf_lift_msgs.msg import LiftSelectState
 
 from .internal_selection import select_lift as default_internal_select
 from .lane_parsing import candidate_lifts as default_candidate_lifts
@@ -89,11 +91,16 @@ class LiftManagerCore:
     or a direct session (a LiftRequest with no select request before it).
     The next selection is relayed to the lift group adapter only once the
     current robot has entered its lift or its session has ended. A select
-    request with no lift to put in chosen_lifts is dropped when its turn
-    comes.
+    request is dropped on arrival if a lift still shows its session, and
+    when its turn comes if no lift can be put in chosen_lifts.
+
+    Responses: after each message or settings change, a LiftSelectResponse
+    listing the select session being served, then the waiting ones, is
+    published if the list changed (always, after a drop).
     """
 
-    def __init__(self, publish, publish_select, now, log_info, log_warn,
+    def __init__(self, publish, publish_select, publish_response, now,
+                 log_info, log_warn,
                  candidate_lifts=default_candidate_lifts,
                  internal_select=default_internal_select):
         """
@@ -103,6 +110,8 @@ class LiftManagerCore:
         publish_select: callable taking a LiftSelectRequest, relays it to
             the lift group adapter on lift_select_requests. Only select
             requests are relayed, never ends.
+        publish_response: callable taking a LiftSelectResponse, sends it
+            on lift_select_responses.
         now: callable returning a builtin_interfaces/Time.
         log_info, log_warn: callables taking a string.
         candidate_lifts: callable (request) -> list of lift names parsed
@@ -114,6 +123,7 @@ class LiftManagerCore:
         """
         self._publish = publish
         self._publish_select = publish_select
+        self._publish_response = publish_response
         self._now = now
         self._log_info = log_info
         self._log_warn = log_warn
@@ -122,6 +132,10 @@ class LiftManagerCore:
 
         # lift_name -> active LiftRequest (supervisor)
         self._active_sessions = {}
+        # lift_name -> session_id its latest LiftState shows ('' if none).
+        # Only used to refuse a new select request from a session a lift
+        # still shows; candidate lifts never come from lift states.
+        self._lift_sessions = {}
 
         # session_id -> _SelectSession (queued or started)
         self._select = {}
@@ -129,6 +143,10 @@ class LiftManagerCore:
         self._queue = []
         # Last arrival number given to a select session.
         self._seq = 0
+        # session_ids dropped since the last response, listed once as FAILED.
+        self._dropped = []
+        # (session_id, lift_name, result) entries of the last response.
+        self._last_entries = []
         # session_id -> _DirectSession
         self._direct = {}
         # session_ids of direct sessions waiting for the slot
@@ -150,6 +168,7 @@ class LiftManagerCore:
         self._selection_method = selection_method
         self._ordering = ordering
         self._fleet_priority = dict(fleet_priority or {})
+        self._send_response()
 
     def on_select_request(self, msg):
         """
@@ -158,8 +177,39 @@ class LiftManagerCore:
         REQUEST_END_SESSION removes the request only while it is still
         queued (see _cancel_queued). An AGV or human mode request is queued
         and served when its turn comes; a resend updates the queued copy, or
-        is ignored once the request has been relayed.
+        is ignored once the request has been relayed. A new request whose
+        session a lift still shows is dropped (FAILED): its previous trip is
+        not over yet.
         """
+        self._handle_select_request(msg)
+        self._send_response()
+
+    def on_adapter_lift_request(self, msg):
+        """
+        Handle a LiftRequest from a fleet adapter.
+
+        First updates the slot and select sessions (_track_slot), then
+        applies the lift_supervisor rule: forward it unless another session
+        holds the lift; an END_SESSION is forwarded only for the session
+        holding the lift.
+        """
+        self._handle_adapter_lift_request(msg)
+        self._send_response()
+
+    def on_lift_state(self, state):
+        """Handle a LiftState: record its session, accept selections, republish or release."""
+        self._handle_lift_state(state)
+        self._send_response()
+
+    # ==================================================================
+    # Private
+    # ==================================================================
+
+    # ------------------------------------------------------------------
+    # Handlers (the work of the public handlers)
+
+    def _handle_select_request(self, msg):
+        """Do the work of on_select_request; the response is sent after it."""
         sid = msg.session_id
         if not sid:
             self._log_warn('Ignoring lift select request with no session_id')
@@ -178,7 +228,8 @@ class LiftManagerCore:
         session = self._select.get(sid)
         if session is not None:
             if not session.started:
-                # Still queued: update the queued copy in place.
+                # Still queued: replace the queued copy; it keeps its place
+                # in the queue.
                 session.request = msg
                 return
             if session.entered and not session.warned_resend:
@@ -189,6 +240,17 @@ class LiftManagerCore:
                     'ended. Its lift END_SESSION may have been missed.')
             return
 
+        showing = sorted(
+            lift for lift, shown in self._lift_sessions.items()
+            if shown == sid)
+        if showing:
+            # Its previous trip is not over until no lift shows the session.
+            self._dropped.append(sid)
+            self._log_warn(
+                f'[{sid}] Dropped lift select request: lifts {showing} '
+                'still show the session; end it first')
+            return
+
         self._seq += 1
         self._select[sid] = _SelectSession(msg, self._seq)
         self._queue.append(sid)
@@ -197,14 +259,8 @@ class LiftManagerCore:
             f'[{msg.origin_floor}] to [{msg.next_floor}]')
         self._serve_next()
 
-    def on_adapter_lift_request(self, msg):
-        """
-        Handle a LiftRequest from a fleet adapter.
-
-        First updates the slot and select sessions (_track_slot), then
-        applies the lift_supervisor rule: forward it unless another session
-        holds the lift.
-        """
+    def _handle_adapter_lift_request(self, msg):
+        """Do the work of on_adapter_lift_request; the response is sent after it."""
         # Slot tracking sees every request, even one dropped below.
         self._track_slot(msg)
 
@@ -243,8 +299,9 @@ class LiftManagerCore:
                 f'[{msg.request_type}]')
         self._store_and_publish(msg)
 
-    def on_lift_state(self, state):
-        """Handle a LiftState: accept selections, republish or release."""
+    def _handle_lift_state(self, state):
+        """Do the work of on_lift_state; the response is sent after it."""
+        self._lift_sessions[state.lift_name] = state.session_id
         sid = state.session_id
         session = self._select.get(sid) if sid else None
         if (session is not None and session.started and session.lift is None
@@ -265,8 +322,9 @@ class LiftManagerCore:
                 request.request_time = self._now()
                 self._publish(request)
         elif sid and not self._is_reserved(sid, state.lift_name):
-            # The lift shows a session nobody holds: keep asking it to end
-            # so that the lift gets released.
+            # The lift shows a session with no active request and not
+            # reserved for a select session: keep asking it to end so that
+            # the lift gets released.
             release = LiftRequest()
             release.lift_name = state.lift_name
             release.destination_floor = state.current_floor
@@ -274,10 +332,6 @@ class LiftManagerCore:
             release.request_time = self._now()
             release.request_type = LiftRequest.REQUEST_END_SESSION
             self._publish(release)
-
-    # ==================================================================
-    # Private
-    # ==================================================================
 
     # ------------------------------------------------------------------
     # Select sessions
@@ -415,6 +469,7 @@ class LiftManagerCore:
                 self._start_selection(session, chosen)
                 return
             del self._select[sid]
+            self._dropped.append(sid)
             self._log_warn(f'[{sid}] Dropped lift select request: {reason}')
 
     def _queue_key(self, sid):
@@ -501,6 +556,59 @@ class LiftManagerCore:
             self._direct_waiting.remove(sid)
         if self._current == (kind, sid):
             self._free_slot()
+
+    # ------------------------------------------------------------------
+    # Response
+
+    def _response_entries(self):
+        """
+        Return (session_id, lift_name, result) for each session, in order.
+
+        From being served to waiting:
+        1. The select session holding the slot: PROCEED with its lift once
+           one is selected, else IDLE. Not listed once its robot has entered
+           its lift (the slot then passes on), nor while a direct session
+           holds the slot.
+        2. Sessions dropped since the last response: FAILED.
+        3. Queued select requests in serving order: IDLE.
+        """
+        entries = []
+        if self._current is not None and self._current[0] == 'select':
+            session = self._select[self._current[1]]
+            entries.append((
+                session.request.session_id, session.lift or '',
+                LiftSelectState.RESULT_PROCEED if session.lift
+                else LiftSelectState.RESULT_IDLE))
+        entries += [(sid, '', LiftSelectState.RESULT_FAILED)
+                    for sid in self._dropped]
+        entries += [(sid, '', LiftSelectState.RESULT_IDLE)
+                    for sid in sorted(self._queue, key=self._queue_key)]
+        return entries
+
+    def _send_response(self):
+        """
+        Publish a LiftSelectResponse if the list changed.
+
+        Always published when a request was dropped, so every FAILED is
+        seen, even if the list matches the previous one.
+        """
+        entries = self._response_entries()
+        if entries == self._last_entries and not self._dropped:
+            return
+        self._last_entries = entries
+        self._dropped = []
+
+        now = self._now()
+        response = LiftSelectResponse()
+        response.response_time = now
+        for sid, lift, result in entries:
+            state = LiftSelectState()
+            state.state_time = now
+            state.session_id = sid
+            state.lift_name = lift
+            state.result = result
+            response.states.append(state)
+        self._publish_response(response)
 
     # ------------------------------------------------------------------
     # Lifts

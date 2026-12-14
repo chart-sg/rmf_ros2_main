@@ -973,6 +973,18 @@ public:
           self->_check_lift_state(*msg);
         });
 
+    context->_lift_select_response_subscription =
+      context->_node->lift_select_response()
+      .observe_on(rxcpp::identity_same_worker(context->_worker))
+      .subscribe([w = context->weak_from_this()](const auto& msg)
+        {
+          const auto self = w.lock();
+          if (!self)
+            return;
+
+          self->_check_lift_select_response(*msg);
+        });
+
     context->_door_subscription = context->_node->door_supervisor()
       .observe_on(rxcpp::identity_same_worker(context->_worker))
       .subscribe([w = context->weak_from_this()](const auto& msg)
@@ -1218,6 +1230,12 @@ private:
   std::optional<Lost> _lost;
 
   void _check_lift_state(const rmf_lift_msgs::msg::LiftState& state);
+  /// Keep this robot's entry of the lift manager's latest LiftSelectResponse.
+  void _check_lift_select_response(
+    const rmf_lift_msgs::msg::LiftSelectResponse& response);
+  /// Whether a lift showing this robot's session must not be released
+  /// because it is (or may be) reserved for the robot's lift selection.
+  bool _is_lift_held_for_selection(const std::string& lift_name) const;
   void _publish_lift_destination();
   std::shared_ptr<LiftDestination> _lift_destination;
   rmf_rxcpp::subscription_guard _lift_subscription;
@@ -1225,6 +1243,13 @@ private:
   _initial_time_idle_outside_lift;
   std::shared_ptr<void> _lift_stubbornness;
   bool _lift_arrived = false;
+  rmf_rxcpp::subscription_guard _lift_select_response_subscription;
+  /// This robot's entry in the latest LiftSelectResponse, unless it is
+  /// absent or FAILED.
+  std::optional<rmf_lift_msgs::msg::LiftSelectState> _lift_selection;
+  /// The robot has set a lift destination since its session was listed, so
+  /// a lift it releases has been used and may be ended as usual.
+  bool _lift_selection_used = false;
 
   void _check_door_supervisor(
     const rmf_door_msgs::msg::SupervisorHeartbeat& hb);

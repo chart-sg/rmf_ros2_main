@@ -1482,6 +1482,9 @@ std::shared_ptr<void> RobotContext::set_lift_destination(
 
   _initial_time_idle_outside_lift = std::nullopt;
 
+  if (_lift_selection.has_value())
+    _lift_selection_used = true;
+
   _publish_lift_destination();
   return _lift_destination;
 }
@@ -1883,12 +1886,17 @@ void RobotContext::_check_lift_state(
   {
     if (!_lift_destination || _lift_destination->lift_name != state.lift_name)
     {
-      rmf_lift_msgs::msg::LiftRequest msg;
-      msg.lift_name = state.lift_name;
-      msg.request_type = rmf_lift_msgs::msg::LiftRequest::REQUEST_END_SESSION;
-      msg.session_id = requester_id();
-      msg.request_time = _node->now();
-      _node->lift_request()->publish(msg);
+      // A lift held for this robot's lift selection is not released
+      if (!_is_lift_held_for_selection(state.lift_name))
+      {
+        rmf_lift_msgs::msg::LiftRequest msg;
+        msg.lift_name = state.lift_name;
+        msg.request_type =
+          rmf_lift_msgs::msg::LiftRequest::REQUEST_END_SESSION;
+        msg.session_id = requester_id();
+        msg.request_time = _node->now();
+        _node->lift_request()->publish(msg);
+      }
     }
 
     if (_lift_destination && _lift_destination->lift_name == state.lift_name)
@@ -1915,6 +1923,58 @@ void RobotContext::_check_lift_state(
   {
     _publish_lift_destination();
   }
+}
+
+//==============================================================================
+void RobotContext::_check_lift_select_response(
+  const rmf_lift_msgs::msg::LiftSelectResponse& response)
+{
+  using LiftSelectState = rmf_lift_msgs::msg::LiftSelectState;
+  std::optional<LiftSelectState> entry;
+  for (const auto& state : response.states)
+  {
+    if (state.session_id == requester_id() &&
+      state.result != LiftSelectState::RESULT_FAILED)
+    {
+      entry = state;
+      break;
+    }
+  }
+
+  if (!entry.has_value())
+  {
+    _lift_selection = std::nullopt;
+    _lift_selection_used = false;
+    return;
+  }
+
+  if (!_lift_selection.has_value())
+  {
+    // Newly listed: a new lift trip, no lift used for it yet.
+    _lift_selection_used = false;
+  }
+  _lift_selection = std::move(entry);
+}
+
+//==============================================================================
+bool RobotContext::_is_lift_held_for_selection(
+  const std::string& lift_name) const
+{
+  // Hold off only while the robot is listed (being served or waiting) and
+  // has not yet used a lift for this trip. Once it has set a lift
+  // destination, its own end after the ride must go through.
+  if (!_lift_selection.has_value() || _lift_selection_used)
+    return false;
+
+  using LiftSelectState = rmf_lift_msgs::msg::LiftSelectState;
+  if (_lift_selection->result == LiftSelectState::RESULT_IDLE)
+  {
+    // No lift selected yet: any lift showing the session may be the one
+    // the lift group adapter is reserving.
+    return true;
+  }
+
+  return _lift_selection->lift_name == lift_name;
 }
 
 //==============================================================================

@@ -58,6 +58,12 @@ std::shared_ptr<Node> Node::make(
     node->create_publisher<LiftRequest>(
     AdapterLiftRequestTopicName, transient_qos);
 
+  // The lift manager keeps only its latest response (depth 1).
+  node->_lift_select_response_obs =
+    node->create_observable<LiftSelectResponse>(
+    LiftSelectResponseTopicName,
+    rclcpp::SystemDefaultsQoS().reliable().keep_last(1).transient_local());
+
   node->_dispenser_request_pub =
     node->create_publisher<DispenserRequest>(
     DispenserRequestTopicName, default_qos);
@@ -197,6 +203,12 @@ auto Node::door_request() const -> const DoorRequestPub&
 auto Node::lift_state() const -> const LiftStateObs&
 {
   return _lift_state_obs->observe();
+}
+
+//==============================================================================
+auto Node::lift_select_response() const -> const LiftSelectResponseObs&
+{
+  return _lift_select_response_obs->observe();
 }
 
 //==============================================================================

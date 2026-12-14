@@ -32,6 +32,7 @@
 #include <rmf_door_msgs/msg/supervisor_heartbeat.hpp>
 #include <rmf_lift_msgs/msg/lift_request.hpp>
 #include <rmf_lift_msgs/msg/lift_state.hpp>
+#include <rmf_lift_msgs/msg/lift_select_response.hpp>
 #include <rmf_task_msgs/msg/task_summary.hpp>
 #include <rmf_reservation_msgs/msg/claim_request.hpp>
 #include <rmf_reservation_msgs/msg/flexible_time_request.hpp>
@@ -92,6 +93,11 @@ public:
   using LiftState = rmf_lift_msgs::msg::LiftState;
   using LiftStateObs = rxcpp::observable<LiftState::SharedPtr>;
   const LiftStateObs& lift_state() const;
+
+  using LiftSelectResponse = rmf_lift_msgs::msg::LiftSelectResponse;
+  using LiftSelectResponseObs =
+    rxcpp::observable<LiftSelectResponse::SharedPtr>;
+  const LiftSelectResponseObs& lift_select_response() const;
 
   using LiftRequest = rmf_lift_msgs::msg::LiftRequest;
   using LiftRequestPub = rclcpp::Publisher<LiftRequest>::SharedPtr;
@@ -227,6 +233,7 @@ private:
   Bridge<DoorSupervisorState> _door_supervisor_obs;
   DoorRequestPub _door_request_pub;
   Bridge<LiftState> _lift_state_obs;
+  Bridge<LiftSelectResponse> _lift_select_response_obs;
   LiftRequestPub _lift_request_pub;
   DispenserRequestPub _dispenser_request_pub;
   Bridge<DispenserResult> _dispenser_result_obs;

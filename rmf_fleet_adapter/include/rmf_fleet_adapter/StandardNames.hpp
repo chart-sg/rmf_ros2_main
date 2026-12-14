@@ -40,6 +40,7 @@ const std::string DoorSupervisorHeartbeatTopicName =
 const std::string FinalLiftRequestTopicName = "lift_requests";
 const std::string AdapterLiftRequestTopicName = "adapter_lift_requests";
 const std::string LiftStateTopicName = "lift_states";
+const std::string LiftSelectResponseTopicName = "lift_select_responses";
 
 const std::string DispenserRequestTopicName = "dispenser_requests";
 const std::string DispenserResultTopicName = "dispenser_results";

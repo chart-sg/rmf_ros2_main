@@ -27,6 +27,7 @@
 #include <rmf_door_msgs/msg/door_mode.hpp>
 
 #include <rmf_utils/math.hpp>
+#include <algorithm>
 #include <string>
 #include <unordered_set>
 
@@ -1933,8 +1934,11 @@ void RobotContext::_check_lift_select_response(
   std::optional<LiftSelectState> entry;
   for (const auto& state : response.states)
   {
-    if (state.session_id == requester_id() &&
-      state.result != LiftSelectState::RESULT_FAILED)
+    // A state may list up to two sessions (robots sharing the lift).
+    const bool listed = std::find(
+      state.session_ids.begin(), state.session_ids.end(),
+      requester_id()) != state.session_ids.end();
+    if (listed && state.result != LiftSelectState::RESULT_FAILED)
     {
       entry = state;
       break;

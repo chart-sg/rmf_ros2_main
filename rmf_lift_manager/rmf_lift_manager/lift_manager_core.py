@@ -604,7 +604,8 @@ class LiftManagerCore:
         for sid, lift, result in entries:
             state = LiftSelectState()
             state.state_time = now
-            state.session_id = sid
+            # One session per state until robots share a lift.
+            state.session_ids = [sid]
             state.lift_name = lift
             state.result = result
             response.states.append(state)

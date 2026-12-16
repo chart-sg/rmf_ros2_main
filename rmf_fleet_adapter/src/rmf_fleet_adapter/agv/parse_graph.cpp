@@ -128,8 +128,15 @@ rmf_traffic::agv::Graph parse_graph(
         dims_yaml[0].as<double>(),
         dims_yaml[1].as<double>());
 
-      graph.set_known_zone(rmf_traffic::agv::Graph::ZoneProperties(
-          name, level, type, location, orientation, dimensions));
+      rmf_traffic::agv::Graph::ZoneProperties zone_properties(
+        name, level, type, location, orientation, dimensions);
+
+      zone_properties.set_allow_go_to_place(
+        properties_yaml["allow_go_to_place"].as<bool>());
+      zone_properties.set_allow_go_to_zone(
+        properties_yaml["allow_go_to_zone"].as<bool>());
+
+      graph.set_known_zone(std::move(zone_properties));
     }
   }
 

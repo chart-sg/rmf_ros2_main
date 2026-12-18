@@ -23,7 +23,7 @@ from rmf_lift_msgs.msg import LiftSelectResponse
 from rmf_lift_msgs.msg import LiftSelectState
 
 from .internal_selection import select_lift as default_internal_select
-from .lane_parsing import candidate_lifts as default_candidate_lifts
+from .lane_parsing import fleet_of
 
 ORDERING_FIFO = 'fifo'
 ORDERING_PRIORITY = 'priority'
@@ -36,9 +36,14 @@ _SELECT_TYPES = (
 )
 
 
-def fleet_of(session_id):
-    """Return the fleet name: the part of session_id before '/'."""
-    return session_id.split('/', 1)[0]
+def no_candidate_lifts(request):
+    """
+    Return no lifts: the default when no lane parser is given.
+
+    Every select request is then dropped. The node passes
+    LaneMap.candidate_lifts instead.
+    """
+    return []
 
 
 class _SelectSession:
@@ -101,7 +106,7 @@ class LiftManagerCore:
 
     def __init__(self, publish, publish_select, publish_response, now,
                  log_info, log_warn,
-                 candidate_lifts=default_candidate_lifts,
+                 candidate_lifts=no_candidate_lifts,
                  internal_select=default_internal_select):
         """
         Create the core.
@@ -115,8 +120,9 @@ class LiftManagerCore:
         now: callable returning a builtin_interfaces/Time.
         log_info, log_warn: callables taking a string.
         candidate_lifts: callable (request) -> list of lift names parsed
-            from lanes. Fills an empty chosen_lifts; every lift the zone
-            manager names must be among them.
+            from lanes (lane_parsing.LaneMap.candidate_lifts). Fills an
+            empty chosen_lifts; every lift the zone manager names must be
+            among them.
         internal_select: callable (request, lifts) -> lift name or None.
             With selection_method internal and two or more lifts, it
             chooses the one lift put in chosen_lifts before the relay.
@@ -393,7 +399,8 @@ class LiftManagerCore:
         request = session.request
         given = list(dict.fromkeys(request.chosen_lifts))
         parsed = list(self._candidate_lifts(request))
-        route = f'from [{request.origin_floor}] to [{request.next_floor}]'
+        route = (f'from [{request.origin_floor}] to [{request.next_floor}] '
+                 f'for zone [{request.zone_name}]')
         if given:
             outside = [lift for lift in given if lift not in parsed]
             if outside:

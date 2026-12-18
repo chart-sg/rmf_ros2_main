@@ -23,12 +23,14 @@ from rclpy.qos import DurabilityPolicy
 from rclpy.qos import HistoryPolicy
 from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
+from rmf_building_map_msgs.msg import Graph
 from rmf_lift_msgs.msg import LiftRequest
 from rmf_lift_msgs.msg import LiftSelectRequest
 from rmf_lift_msgs.msg import LiftSelectResponse
 from rmf_lift_msgs.msg import LiftState
 
 from . import settings
+from .lane_parsing import LaneMap
 from .lift_manager_core import LiftManagerCore
 
 # Same names as rmf_fleet_adapter/StandardNames.hpp
@@ -40,6 +42,8 @@ LIFT_STATE_TOPIC = 'lift_states'
 ADAPTER_LIFT_SELECT_REQUEST_TOPIC = 'adapter_lift_select_requests'
 LIFT_SELECT_REQUEST_TOPIC = 'lift_select_requests'
 LIFT_SELECT_RESPONSE_TOPIC = 'lift_select_responses'
+# Each fleet adapter's parsed graph (NavGraphTopicName in StandardNames.hpp)
+NAV_GRAPH_TOPIC = 'nav_graphs'
 
 
 class SettingsError(Exception):
@@ -92,14 +96,26 @@ class LiftManagerNode(Node):
         self._lift_select_response_pub = self.create_publisher(
             LiftSelectResponse, LIFT_SELECT_RESPONSE_TOPIC, relay_qos)
 
+        # Same QoS as the fleet adapters' nav_graphs publisher
+        # (rclcpp::QoS(10).transient_local()), so a graph published before
+        # the lift manager started is still received.
+        nav_graph_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL)
+
         logger = self.get_logger()
+        self._lane_map = LaneMap(
+            log_warn=logger.warning, log_error=logger.error)
         self._core = LiftManagerCore(
             publish=self._lift_request_pub.publish,
             publish_select=self._lift_select_request_pub.publish,
             publish_response=self._lift_select_response_pub.publish,
             now=lambda: self.get_clock().now().to_msg(),
             log_info=logger.info,
-            log_warn=logger.warning)
+            log_warn=logger.warning,
+            candidate_lifts=self._lane_map.candidate_lifts)
         self._core.set_settings(**settings.parse(params))
 
         # Parameter callbacks run in the same single-threaded executor and
@@ -117,6 +133,35 @@ class LiftManagerNode(Node):
         self._adapter_lift_select_request_sub = self.create_subscription(
             LiftSelectRequest, ADAPTER_LIFT_SELECT_REQUEST_TOPIC,
             self._core.on_select_request, transient_qos)
+        self._nav_graph_sub = self.create_subscription(
+            Graph, NAV_GRAPH_TOPIC, self._on_nav_graph, nav_graph_qos)
+
+    def _on_nav_graph(self, graph):
+        """Parse a fleet's nav graph and log its lift entries and groups."""
+        logger = self.get_logger()
+        try:
+            entries = self._lane_map.update(graph)
+        except Exception as e:  # noqa: B902 - a bad graph must not stop us
+            # An exception escaping a callback would end rclpy.spin() and
+            # leave every lift unmanaged. The fleet keeps its previous
+            # entries and zone groups.
+            logger.error(
+                f'[{graph.name}] Could not parse nav graph, keeping the '
+                f'previous one: {type(e).__name__}: {e}')
+            return
+        logger.info(
+            f'[{graph.name}] Nav graph received: {len(entries)} lift entry '
+            f'lanes')
+        for e in entries:
+            zone = f'zones {list(e.zones)}' if e.zones else 'no zone'
+            logger.info(
+                f'[{graph.name}] {e.floor} {e.lift}: lane {e.lane} from '
+                f'{e.from_vertex or e.from_index}, {zone}')
+        for group in self._lane_map.zone_groups(graph.name):
+            zones = ', '.join(f'{floor} {list(names)}'
+                              for floor, names in group.zones.items())
+            logger.info(
+                f'[{graph.name}] Zone group {list(group.lifts)}: {zones}')
 
     def _current_params(self):
         """Return all of the node's parameters as name -> value."""

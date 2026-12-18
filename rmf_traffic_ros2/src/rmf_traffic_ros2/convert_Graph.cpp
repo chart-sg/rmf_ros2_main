@@ -367,14 +367,17 @@ std::optional<rmf_traffic::agv::Graph> convert(
 
   for (const auto& z : navgraph.zones)
   {
-    const auto zone = graph.set_known_zone(
-      rmf_traffic::agv::Graph::ZoneProperties(
-        z.name,
-        z.level,
-        z.type,
-        Eigen::Vector2d(z.center_x, z.center_y),
-        z.yaw,
-        Eigen::Vector2d(z.width, z.length)));
+    rmf_traffic::agv::Graph::ZoneProperties zone_properties(
+      z.name,
+      z.level,
+      z.type,
+      Eigen::Vector2d(z.center_x, z.center_y),
+      z.yaw,
+      Eigen::Vector2d(z.width, z.length));
+    zone_properties.set_allow_go_to_place(z.allow_go_to_place);
+    zone_properties.set_allow_go_to_zone(z.allow_go_to_zone);
+
+    const auto zone = graph.set_known_zone(std::move(zone_properties));
 
     for (const auto& v : z.vertices)
       zone_of_vertex[v.name] = ZoneVertexProperties{zone, v.group, v.priority};
@@ -1144,6 +1147,8 @@ std::unique_ptr<rmf_building_map_msgs::msg::Graph> convert(
       .yaw(zone_ptr->orientation())
       .length(zone_ptr->dimensions().y())
       .width(zone_ptr->dimensions().x())
+      .allow_go_to_place(zone_ptr->allow_go_to_place())
+      .allow_go_to_zone(zone_ptr->allow_go_to_zone())
       .vertices(std::move(zone_vertices)));
   }
 

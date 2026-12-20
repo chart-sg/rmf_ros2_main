@@ -82,6 +82,15 @@ class LiftManagerNode(Node):
             depth=100,
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        # Select requests are read volatile: after a restart, old requests
+        # are not received again (a relayed one could not be cancelled). The
+        # zone manager repeats a request until lift_select_responses lists
+        # its session, so one sent while we were down is not lost.
+        select_request_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=100,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.VOLATILE)
         relay_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
@@ -132,7 +141,7 @@ class LiftManagerNode(Node):
             self._core.on_lift_state, default_qos)
         self._adapter_lift_select_request_sub = self.create_subscription(
             LiftSelectRequest, ADAPTER_LIFT_SELECT_REQUEST_TOPIC,
-            self._core.on_select_request, transient_qos)
+            self._core.on_select_request, select_request_qos)
         self._nav_graph_sub = self.create_subscription(
             Graph, NAV_GRAPH_TOPIC, self._on_nav_graph, nav_graph_qos)
 

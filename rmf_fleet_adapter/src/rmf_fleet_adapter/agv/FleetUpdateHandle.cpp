@@ -1714,8 +1714,39 @@ ZoneDeserializer make_zone_deserializer(
             "found in the navigation graph"}
         };
       }
+      if (!zone_property->allow_go_to_zone())
+      {
+        return {
+          std::nullopt,
+          {"zone [" + zone_property->name() + "] does not accept GoToZone "
+            "tasks"}
+        };
+      }
+
       zone_name = zone_property->name();
       return {zone_name, {}};
+    };
+}
+
+//==============================================================================
+GoToPlaceZoneValidator make_go_to_place_zone_validator(
+  std::shared_ptr<const std::shared_ptr<const rmf_traffic::agv::Planner>>
+  planner)
+{
+  return [planner = std::move(planner)](
+    const rmf_traffic::agv::Plan::Goal& goal) -> std::optional<std::string>
+    {
+      const auto& graph = (*planner)->get_configuration().graph();
+      if (goal.waypoint() >= graph.num_waypoints())
+        return std::nullopt;  // already reported by the place reader
+
+      const auto& wp = graph.get_waypoint(goal.waypoint());
+      const auto zone = wp.in_zone();
+      if (!zone || zone->allow_go_to_place())
+        return std::nullopt;
+
+      return "waypoint [" + wp.name_or_index() + "] is inside zone ["
+        + zone->name() + "], which does not accept GoToPlace tasks";
     };
 }
 
@@ -1859,6 +1890,8 @@ void FleetUpdateHandle::Implementation::add_standard_tasks()
   deserialization.zone = make_zone_deserializer(planner);
   deserialization.zone_waypoint = make_zone_waypoint_deserializer(planner);
   deserialization.zone_group = make_zone_group_deserializer(planner);
+  deserialization.go_to_place_zone_validator =
+    make_go_to_place_zone_validator(planner);
   deserialization.add_schema(schemas::place);
 
   events::ResponsiveWait::add(*activation.event);

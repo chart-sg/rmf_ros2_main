@@ -46,7 +46,10 @@ void add_patrol(
     schemas::event_description__go_to_place);
 
   auto deserialize_go_to_place =
-    [place_deser = deserialization.place](const nlohmann::json& msg)
+    [
+      place_deser = deserialization.place,
+      zone_forbids_place = deserialization.go_to_place_zone_validator
+    ](const nlohmann::json& msg)
     -> DeserializedEvent
     {
       nlohmann::json place_msg;
@@ -64,6 +67,12 @@ void add_patrol(
             std::make_move_iterator(place.errors.end()));
           if (!place.description.has_value())
           {
+            continue;
+          }
+
+          if (const auto reason = zone_forbids_place(*place.description))
+          {
+            errors.push_back(*reason);
             continue;
           }
 
@@ -107,6 +116,9 @@ void add_patrol(
       {
         return {nullptr, std::move(place.errors)};
       }
+
+      if (const auto reason = zone_forbids_place(*place.description))
+        return {nullptr, {*reason}};
 
       const auto desc =
         GoToPlace::Description::make(std::move(*place.description));
@@ -158,6 +170,7 @@ void add_patrol(
   auto deserialize_patrol =
     [
     place_deser = deserialization.place,
+    zone_forbids_place = deserialization.go_to_place_zone_validator,
     consider = deserialization.consider_patrol
     ](const nlohmann::json& msg) -> DeserializedTask
     {
@@ -174,9 +187,18 @@ void add_patrol(
       {
         const auto place = place_deser(place_json);
         if (!place.description.has_value())
+        {
           any_failure = true;
+        }
+        else if (const auto reason = zone_forbids_place(*place.description))
+        {
+          any_failure = true;
+          errors.push_back(*reason);
+        }
         else
+        {
           places.push_back(*place.description);
+        }
 
         errors.insert(errors.begin(), place.errors.begin(), place.errors.end());
       }

@@ -130,6 +130,11 @@ using ZoneGroupDeserializer =
     const std::string& zone_name, const nlohmann::json&)>;
 
 //==============================================================================
+using GoToPlaceZoneValidator =
+  std::function<std::optional<std::string>(
+      const rmf_traffic::agv::Plan::Goal&)>;
+
+//==============================================================================
 struct TaskDeserialization
 {
   DeserializeJSONPtr<DeserializedTask> task;
@@ -139,6 +144,7 @@ struct TaskDeserialization
   ZoneDeserializer zone;
   ZoneWaypointDeserializer zone_waypoint;
   ZoneGroupDeserializer zone_group;
+  GoToPlaceZoneValidator go_to_place_zone_validator;
 
   std::shared_ptr<FleetUpdateHandle::ConsiderRequest> consider_pickup;
   std::shared_ptr<FleetUpdateHandle::ConsiderRequest> consider_dropoff;

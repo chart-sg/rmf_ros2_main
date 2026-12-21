@@ -96,8 +96,9 @@ class LiftManagerCore:
     or a direct session (a LiftRequest with no select request before it).
     The next selection is relayed to the lift group adapter only once the
     current robot has entered its lift or its session has ended. A select
-    request is dropped on arrival if a lift still shows its session, and
-    when its turn comes if no lift can be put in chosen_lifts.
+    request is dropped on arrival if its next_floor is empty or equals its
+    origin_floor, or if a lift still shows its session; and when its turn
+    comes if no lift can be put in chosen_lifts.
 
     Responses: after each message or settings change, a LiftSelectResponse
     listing the select session being served, then the waiting ones, is
@@ -183,9 +184,10 @@ class LiftManagerCore:
         REQUEST_END_SESSION removes the request only while it is still
         queued (see _cancel_queued). An AGV or human mode request is queued
         and served when its turn comes; a resend updates the queued copy, or
-        is ignored once the request has been relayed. A new request whose
-        session a lift still shows is dropped (FAILED): its previous trip is
-        not over yet.
+        is ignored once the request has been relayed; a queued resend with
+        bad floors is ignored, keeping the queued copy. A new request is
+        dropped (FAILED) if next_floor is empty or equals origin_floor, or if
+        a lift still shows its session: its previous trip is not over yet.
         """
         self._handle_select_request(msg)
         self._send_response()
@@ -231,9 +233,15 @@ class LiftManagerCore:
                 f'request type [{msg.request_type}]')
             return
 
+        bad_floors = self._bad_floors(msg)
         session = self._select.get(sid)
         if session is not None:
             if not session.started:
+                if bad_floors:
+                    self._log_warn(
+                        f'[{sid}] Ignoring resent lift select request: '
+                        f'{bad_floors}; keeping the queued one')
+                    return
                 # Still queued: replace the queued copy; it keeps its place
                 # in the queue.
                 session.request = msg
@@ -244,6 +252,11 @@ class LiftManagerCore:
                     f'[{sid}] Ignoring lift select request: the robot has '
                     f'entered lift [{session.lift}] and its session has not '
                     'ended. Its lift END_SESSION may have been missed.')
+            return
+
+        if bad_floors:
+            self._dropped.append(sid)
+            self._log_warn(f'[{sid}] Dropped lift select request: {bad_floors}')
             return
 
         showing = sorted(
@@ -384,6 +397,21 @@ class LiftManagerCore:
         # session there.
         if self._current == ('select', sid):
             self._free_slot()
+
+    @staticmethod
+    def _bad_floors(msg):
+        """
+        Return why msg's floors can't be served, or None if they can.
+
+        Entering is detected by a lift request for next_floor, so next_floor
+        must be set and differ from origin_floor (the summon to origin_floor
+        would otherwise count as entering).
+        """
+        if not msg.next_floor:
+            return 'next_floor is empty'
+        if msg.next_floor == msg.origin_floor:
+            return f'next_floor equals origin_floor [{msg.origin_floor}]'
+        return None
 
     def _choose_lifts(self, session):
         """

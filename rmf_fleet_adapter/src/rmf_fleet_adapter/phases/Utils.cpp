@@ -422,6 +422,19 @@ ZoneStateResult handle_zone_state(
       return result;
     }
 
+    if (response.reason == "go_to_zone_not_allowed")
+    {
+      RCLCPP_ERROR(
+        node->get_logger(),
+        "%s: zone [%s] does not accept GoToZone tasks, so [%s/%s] cannot "
+        "book a waypoint in it",
+        caller, zone_name.c_str(),
+        context->group().c_str(), context->name().c_str());
+
+      result.status = ZoneStateResult::Status::ZoneUnusable;
+      return result;
+    }
+
     if (response.reason == "waypoints_not_reserved")
     {
       if (last_status != ZoneStateResult::Status::Deferred)

@@ -46,6 +46,10 @@ private:
   struct ZoneInfo
   {
     std::vector<ZoneWaypointInfo> waypoints;  // sorted by priority ascending
+
+    // Which tasks this zone accepts, read from the nav graph.
+    bool allow_go_to_place = true;
+    bool allow_go_to_zone = true;
   };
 
   // Every zone the nav graph declares, keyed by zone name.
@@ -112,6 +116,11 @@ private:
 
   // How long a zone must sit unwanted before its reservations go back.
   std::chrono::seconds _zone_pool_idle_timeout{30};
+
+  // What each fleet's nav graph says about each zone's allow_go_to_place and
+  // allow_go_to_zone, keyed by zone then fleet.
+  std::unordered_map<std::string,
+    std::unordered_map<std::string, std::pair<bool, bool>>> _zone_switches;
 
   // When each zone went idle, keyed by zone name. Absent means in demand.
   std::unordered_map<std::string, rclcpp::Time> _zone_idle_since;

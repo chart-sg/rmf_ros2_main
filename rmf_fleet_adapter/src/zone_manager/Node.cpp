@@ -148,6 +148,33 @@ void Node::_on_nav_graphs(
     std::sort(info.waypoints.begin(), info.waypoints.end(),
       [](const auto& a, const auto& b) { return a.priority < b.priority; });
 
+    // Most restrictive across fleets, so one fleet's stale map cannot
+    // re-enable a task the others forbid.
+    auto& by_fleet = _zone_switches[zone.name];
+    by_fleet[fleet_name] = {zone.allow_go_to_place, zone.allow_go_to_zone};
+    info.allow_go_to_place = true;
+    info.allow_go_to_zone = true;
+    bool differ = false;
+    for (const auto& [_, sw] : by_fleet)
+    {
+      differ = differ
+        || sw.first != zone.allow_go_to_place
+        || sw.second != zone.allow_go_to_zone;
+      info.allow_go_to_place = info.allow_go_to_place && sw.first;
+      info.allow_go_to_zone = info.allow_go_to_zone && sw.second;
+    }
+
+    if (differ)
+    {
+      RCLCPP_WARN(this->get_logger(),
+        "Zone [%s] has different switches (allow_go_to_place, "
+        "allow_go_to_zone) in fleet [%s] than in another fleet; using the most "
+        "restrictive (allow_go_to_place=%d, allow_go_to_zone=%d). Every fleet "
+        "must be generated from the same building map",
+        zone.name.c_str(), fleet_name.c_str(),
+        info.allow_go_to_place, info.allow_go_to_zone);
+    }
+
     const auto known = _zones.find(zone.name);
     if (known != _zones.end() && !_same_vertices(known->second, info))
     {
@@ -163,6 +190,31 @@ void Node::_on_nav_graphs(
     if (!zone_list.empty())
       zone_list += ", ";
     zone_list += zone.name;
+  }
+
+  // A fleet whose new map no longer has a zone stops restricting it.
+  for (auto& [zone_name, by_fleet] : _zone_switches)
+  {
+    const bool in_msg = std::any_of(msg->zones.begin(), msg->zones.end(),
+        [&n = zone_name](const auto& z) { return z.name == n; });
+    if (in_msg)
+      continue;  // still in this fleet's map, handled above
+
+    if (by_fleet.erase(fleet_name) == 0)
+      continue;  // this fleet never had a say on this zone
+
+    const auto zone_it = _zones.find(zone_name);
+    if (zone_it == _zones.end())
+      continue;
+    zone_it->second.allow_go_to_place = true;
+    zone_it->second.allow_go_to_zone = true;
+    for (const auto& [_, sw] : by_fleet)
+    {
+      zone_it->second.allow_go_to_place =
+        zone_it->second.allow_go_to_place && sw.first;
+      zone_it->second.allow_go_to_zone =
+        zone_it->second.allow_go_to_zone && sw.second;
+    }
   }
 
   RCLCPP_INFO(this->get_logger(),
@@ -317,6 +369,17 @@ void Node::_process_entry(
         msg->zone_name.c_str(),
         zone_task ? "on its way elsewhere" : "without expecting a booking");
 
+      const auto z = _zones.find(msg->zone_name);
+      if (!zone_task && stopping_here && z != _zones.end()
+        && !z->second.allow_go_to_place)
+      {
+        RCLCPP_WARN(this->get_logger(),
+          "Robot [%s/%s] is ending a non-zone task inside zone [%s], which "
+          "does not accept GoToPlace. It was let in",
+          msg->fleet_name.c_str(), msg->robot_name.c_str(),
+          msg->zone_name.c_str());
+      }
+
       _publish_state_with_proceed(
         msg->robot_name, msg->fleet_name, msg->request_id, msg->zone_name);
       return;
@@ -353,6 +416,22 @@ void Node::_process_prebooking(
     _publish_state_with_grant(
       msg->robot_name, msg->fleet_name,
       msg->request_id, msg->zone_name, held->first);
+    return;
+  }
+
+  // Backup for the task reader's allow_go_to_zone check. Only new bookings
+  // are refused. A robot already holding one keeps it.
+  const auto refuse_it = _zones.find(msg->zone_name);
+  if (refuse_it != _zones.end() && !refuse_it->second.allow_go_to_zone)
+  {
+    RCLCPP_WARN(this->get_logger(),
+      "Zone [%s] does not accept GoToZone, refusing robot [%s/%s]",
+      msg->zone_name.c_str(), msg->fleet_name.c_str(),
+      msg->robot_name.c_str());
+    _drop_pending_entry(msg->robot_name, msg->fleet_name, msg->zone_name);
+    _publish_state_with_rejection(
+      msg->robot_name, msg->fleet_name,
+      msg->request_id, msg->zone_name, "go_to_zone_not_allowed");
     return;
   }
 

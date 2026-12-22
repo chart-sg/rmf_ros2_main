@@ -98,7 +98,9 @@ class LiftManagerCore:
     current robot has entered its lift or its session has ended. A select
     request is dropped on arrival if its next_floor is empty or equals its
     origin_floor, or if a lift still shows its session; and when its turn
-    comes if no lift can be put in chosen_lifts.
+    comes if no lift can be put in chosen_lifts. While the served select
+    request has no lift, it is relayed again on each LiftState of its first
+    chosen lift, so a reservation the lift group adapter lost is retried.
 
     Responses: after each message or settings change, a LiftSelectResponse
     listing the select session being served, then the waiting ones, is
@@ -205,7 +207,14 @@ class LiftManagerCore:
         self._send_response()
 
     def on_lift_state(self, state):
-        """Handle a LiftState: record its session, accept selections, republish or release."""
+        """
+        Handle a LiftState.
+
+        Records the session it shows, selects the lift for a relayed select
+        session, re-relays the served select request while no lift shows it
+        (see _re_relay), and republishes the lift's active request or
+        releases a session it shouldn't hold.
+        """
         self._handle_lift_state(state)
         self._send_response()
 
@@ -327,6 +336,8 @@ class LiftManagerCore:
                 and self._allowed(session, state.lift_name)):
             session.lift = state.lift_name
             self._log_info(f'[{sid}] Selected lift [{state.lift_name}]')
+
+        self._re_relay(state)
 
         request = self._active_sessions.get(state.lift_name)
 
@@ -450,6 +461,35 @@ class LiftManagerCore:
             lifts = [lift]
         return lifts, None
 
+    def _re_relay(self, state):
+        """
+        Relay the served select request again while no lift shows it.
+
+        The lift group adapter may lose its reservation, e.g. when the lift
+        never shows the session. While the select session holding the slot
+        has no lift, every LiftState from the first lift of its relayed
+        chosen_lifts (about once a second) relays it again, so a lost
+        reservation is retried. Each re-relay is logged. How the lift group
+        adapter treats the repeats is up to it.
+        """
+        if self._current is None or self._current[0] != 'select':
+            return
+        session = self._select[self._current[1]]
+        if (session.lift is not None
+                or state.lift_name != session.request.chosen_lifts[0]):
+            return
+        self._relay(session)
+        self._log_info(
+            f'[{session.request.session_id}] Re-relayed lift select request '
+            f'with lifts {list(session.request.chosen_lifts)}: no lift shows '
+            'the session yet')
+
+    def _relay(self, session):
+        """Stamp a copy of session's request and send it to the adapter."""
+        relay = copy.deepcopy(session.request)
+        relay.request_time = self._now()
+        self._publish_select(relay)
+
     def _start_selection(self, session, chosen):
         """Give session the slot and relay it with chosen as chosen_lifts."""
         request = session.request
@@ -458,9 +498,7 @@ class LiftManagerCore:
         session.started = True
         self._current = ('select', sid)
 
-        relay = copy.deepcopy(request)
-        relay.request_time = self._now()
-        self._publish_select(relay)
+        self._relay(session)
         self._log_info(
             f'[{sid}] Relayed lift select request with lifts {chosen}')
 

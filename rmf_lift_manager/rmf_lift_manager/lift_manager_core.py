@@ -50,9 +50,9 @@ class _SelectSession:
     """
     One lift trip asked for with a LiftSelectRequest.
 
-    Kept from arrival until the robot's lift END_SESSION (a select end only
-    while queued) or until it is dropped, including after the robot has
-    entered its lift.
+    Kept from arrival until the robot's lift END_SESSION for its selected
+    lift (a select end only while queued) or until it is dropped, including
+    after the robot has entered its lift.
     """
 
     def __init__(self, request, seq):
@@ -362,7 +362,8 @@ class LiftManagerCore:
         From a select REQUEST_END_SESSION. Nothing is relayed: the lift group
         adapter never saw a queued request. Once the request has been
         relayed, the select end is ignored; the session then ends only by
-        the robot's lift END_SESSION (see _end_select).
+        the robot's lift END_SESSION for its selected lift (see
+        _track_slot).
         """
         session = self._select.get(sid)
         if session is None:
@@ -379,9 +380,10 @@ class LiftManagerCore:
         """
         End the select session sid.
 
-        Called for the robot's lift END_SESSION, or for a select end while
-        the request is still queued. Queued: it is removed. Started: it is
-        forgotten and, if it held the slot, the next request is served.
+        Called for the robot's lift END_SESSION for its selected lift, or
+        for a select end while the request is still queued. Queued: it is
+        removed. Started: it is forgotten and, if it held the slot, the next
+        request is served.
         Nothing is relayed to the lift group adapter: an end there would not
         make a lift drop the session; the lift END_SESSION itself does.
         """
@@ -527,9 +529,11 @@ class LiftManagerCore:
         Runs on every LiftRequest, even one the supervisor rule drops.
 
         Session with a select request (queued or started):
-        - END_SESSION ends the select session (see _end_select). Once a
-          lift is selected, only an end for that lift counts; an end for
-          another lift is ignored here.
+        - END_SESSION for the selected lift ends the select session (see
+          _end_select). Before a lift is selected (queued, or relayed and
+          waiting for a lift) every lift END is ignored: it is most likely
+          a late end from the robot's previous trip. An end for another
+          lift is ignored too.
         - A request to the selected lift for the select request's
           next_floor means the robot has entered: the slot is freed for
           the next selection. The select session itself stays until the
@@ -548,7 +552,13 @@ class LiftManagerCore:
         session = self._select.get(sid)
         if session is not None:
             if is_end:
-                if session.lift is None or msg.lift_name == session.lift:
+                if session.lift is None:
+                    # Likely a late end from the robot's previous trip.
+                    self._log_info(
+                        f'[{sid}] Ignoring lift end session for '
+                        f'[{msg.lift_name}]: no lift selected yet for the '
+                        'lift select session')
+                elif msg.lift_name == session.lift:
                     self._log_info(
                         f'[{sid}] Lift end session for [{msg.lift_name}] '
                         'ends the lift select session')
